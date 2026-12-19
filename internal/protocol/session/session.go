@@ -46,6 +46,7 @@ type Config struct {
 	KeepAliveInterval time.Duration
 	WatchdogTimeout   time.Duration
 	HandshakeTimeout  time.Duration
+	OnReady           func(s *Session)
 	OnMessage         func(msg FlowMessage)
 	OnHdmiChanged     func(connected bool)
 	OnClosed          func(reason CloseReason, err error)
@@ -56,6 +57,8 @@ type Session struct {
 	cfg             Config
 	conn            net.Conn
 	ciph            crypto.SessionCipher
+	reasm           *FrameReassembler
+	initialMsgs     []FlowMessage
 	writeMu         sync.Mutex
 	closeOnce       sync.Once
 	closed          chan struct{}
@@ -86,6 +89,7 @@ func Start(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
 		cfg:    cfg,
 		conn:   conn,
 		ciph:   ciph,
+		reasm:  NewFrameReassembler(ciph),
 		closed: make(chan struct{}),
 	}
 	s.lastReadUnixNs.Store(time.Now().UnixNano())
@@ -94,6 +98,10 @@ func Start(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
 	if err := s.performHandshake(ctx); err != nil {
 		_ = conn.Close()
 		return nil, err
+	}
+
+	if cfg.OnReady != nil {
+		cfg.OnReady(s)
 	}
 
 	go s.readLoop()
@@ -135,7 +143,6 @@ func (s *Session) performHandshake(ctx context.Context) error {
 		return fmt.Errorf("session: send handshake: %w", err)
 	}
 
-	reasm := NewFrameReassembler(s.ciph)
 	buf := make([]byte, 8192)
 	var pending []FlowMessage
 
@@ -143,11 +150,11 @@ func (s *Session) performHandshake(ctx context.Context) error {
 		n, err := s.conn.Read(buf)
 		if n > 0 {
 			s.lastReadUnixNs.Store(time.Now().UnixNano())
-			msgs, pErr := reasm.Push(buf[:n])
+			msgs, pErr := s.reasm.Push(buf[:n])
 			if pErr != nil {
 				return pErr
 			}
-			for _, m := range msgs {
+			for i, m := range msgs {
 				if m.Cmd == CmdHandshake {
 					if m.Version > 0 && m.Version < MinNotificationProtocolVersion {
 						return fmt.Errorf("%w: got %d", ErrNotificationVersion, m.Version)
@@ -161,10 +168,8 @@ func (s *Session) performHandshake(ctx context.Context) error {
 							s.cfg.OnHdmiChanged(m.Body.HdmiInfo.IsConnected)
 						}
 					}
-					// Replay any messages that arrived alongside or immediately after handshake in the same TCP read
-					for _, pm := range pending {
-						s.dispatchMessage(pm)
-					}
+					// Preserve all messages before and after CmdHandshake in this read chunk for readLoop!
+					s.initialMsgs = append(pending, msgs[i+1:]...)
 					return nil
 				}
 				pending = append(pending, m)
@@ -234,13 +239,19 @@ func (s *Session) shutdown(reason CloseReason, err error) {
 }
 
 func (s *Session) readLoop() {
-	reasm := NewFrameReassembler(s.ciph)
+	for _, initMsg := range s.initialMsgs {
+		if !s.dispatchMessage(initMsg) {
+			return
+		}
+	}
+	s.initialMsgs = nil
+
 	buf := make([]byte, 16384)
 	for {
 		n, err := s.conn.Read(buf)
 		if n > 0 {
 			s.lastReadUnixNs.Store(time.Now().UnixNano())
-			msgs, pErr := reasm.Push(buf[:n])
+			msgs, pErr := s.reasm.Push(buf[:n])
 			for _, m := range msgs {
 				if !s.dispatchMessage(m) {
 					return

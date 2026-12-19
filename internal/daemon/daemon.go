@@ -522,11 +522,28 @@ func (s *Service) openNotificationSession(ctx context.Context, dev store.PairedD
 		return fmt.Errorf("daemon: connect notification channel: %w", err)
 	}
 
+	// Refresh latest saved preferences (such as IsClipboardOn)
+	if latest, ok := s.cfgStore.FindPairedDevice(dev.DeviceID); ok {
+		dev = latest
+	}
+
 	sess, err := session.Start(ctx, conn, session.Config{
 		Local:             s.local,
 		SessionKey:        sessKey,
 		TargetAuthVersion: authVer,
 		KeepAliveEnabled:  keepAlive,
+		OnReady: func(readySess *session.Session) {
+			devCopy := dev
+			s.mu.Lock()
+			s.activeSess = readySess
+			s.activeDev = &devCopy
+			s.activeTransport = transport
+			s.sessionKey = sessKey
+			s.localBindIP = bindIP
+			s.state = ipc.StateConnected
+			s.lastErr = ""
+			s.mu.Unlock()
+		},
 		OnMessage: func(msg session.FlowMessage) {
 			s.dispatchSessionMessage(context.Background(), msg)
 		},
@@ -540,21 +557,7 @@ func (s *Service) openNotificationSession(ctx context.Context, dev store.PairedD
 	if err != nil {
 		return err
 	}
-
-	// Refresh latest saved preferences (such as IsClipboardOn)
-	if latest, ok := s.cfgStore.FindPairedDevice(dev.DeviceID); ok {
-		dev = latest
-	}
-
-	s.mu.Lock()
-	s.activeSess = sess
-	s.activeDev = &dev
-	s.activeTransport = transport
-	s.sessionKey = sessKey
-	s.localBindIP = bindIP
-	s.state = ipc.StateConnected
-	s.lastErr = ""
-	s.mu.Unlock()
+	_ = sess
 	s.broadcastState()
 
 	if dev.IsClipboardOn {

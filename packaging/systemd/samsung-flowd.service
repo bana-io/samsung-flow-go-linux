@@ -1,0 +1,13 @@
+[Unit]
+Description=Samsung Flow Background Service for Linux
+Documentation=https://github.com/bana-io/samsung-flow-go-linux
+After=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/samsung-flowd --auto-connect
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

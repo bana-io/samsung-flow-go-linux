@@ -10,6 +10,8 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"math/big"
@@ -76,17 +78,152 @@ func MarshalP256SPKIPublicKey(pub *ecdh.PublicKey) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(ecdsaPub)
 }
 
+var (
+	oidPublicKeyECDSA = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
+	oidNamedCurveP256 = asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7}
+	oidPrimeField     = asn1.ObjectIdentifier{1, 2, 840, 10045, 1, 1}
+)
+
+type spkiPublicKey struct {
+	Algorithm        pkix.AlgorithmIdentifier
+	SubjectPublicKey asn1.BitString
+}
+
+type ecFieldID struct {
+	FieldType  asn1.ObjectIdentifier
+	Parameters *big.Int
+}
+
+type ecCurve struct {
+	A    []byte
+	B    []byte
+	Seed asn1.BitString `asn1:"optional"`
+}
+
+type specifiedECDomain struct {
+	Version  int
+	FieldID  ecFieldID
+	Curve    ecCurve
+	Base     []byte
+	Order    *big.Int
+	Cofactor *big.Int `asn1:"optional"`
+}
+
 // ParseP256SPKIPublicKey parses a DER-encoded SubjectPublicKeyInfo structure into a validated NIST P-256 ECDH public key.
+// In addition to standard named-curve SPKI (prime256v1 OID), it also accepts explicit EC domain parameters
+// (SpecifiedECDomain, as emitted by Android/BouncyCastle) and both uncompressed and compressed P-256 points.
 func ParseP256SPKIPublicKey(der []byte) (*ecdh.PublicKey, error) {
-	anyPub, err := x509.ParsePKIXPublicKey(der)
+	if anyPub, err := x509.ParsePKIXPublicKey(der); err == nil {
+		ecdsaPub, ok := anyPub.(*ecdsa.PublicKey)
+		if !ok || ecdsaPub.Curve != elliptic.P256() {
+			return nil, ErrInvalidPublicKey
+		}
+		return ecdsaPub.ECDH()
+	}
+
+	var spki spkiPublicKey
+	rest, err := asn1.Unmarshal(der, &spki)
+	if err != nil || len(rest) != 0 {
+		return nil, fmt.Errorf("%w: asn1 unmarshal SPKI: %v", ErrInvalidPublicKey, err)
+	}
+	if !spki.Algorithm.Algorithm.Equal(oidPublicKeyECDSA) {
+		return nil, fmt.Errorf("%w: unexpected algorithm OID %v", ErrInvalidPublicKey, spki.Algorithm.Algorithm)
+	}
+
+	params := spki.Algorithm.Parameters
+	switch {
+	case len(params.FullBytes) == 0 || params.Tag == asn1.TagNull:
+		// Implicitly P-256
+	case params.Tag == asn1.TagOID:
+		var curveOID asn1.ObjectIdentifier
+		if pRest, pErr := asn1.Unmarshal(params.FullBytes, &curveOID); pErr != nil || len(pRest) != 0 || !curveOID.Equal(oidNamedCurveP256) {
+			return nil, fmt.Errorf("%w: unsupported named curve OID %v", ErrInvalidPublicKey, curveOID)
+		}
+	case params.Tag == asn1.TagSequence:
+		if err := validateExplicitP256Domain(params.FullBytes); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+		}
+	default:
+		return nil, fmt.Errorf("%w: unsupported EC parameters tag 0x%02x", ErrInvalidPublicKey, params.Tag)
+	}
+
+	if spki.SubjectPublicKey.BitLength%8 != 0 || len(spki.SubjectPublicKey.Bytes) == 0 {
+		return nil, fmt.Errorf("%w: invalid subjectPublicKey bit string", ErrInvalidPublicKey)
+	}
+	return parseP256Point(spki.SubjectPublicKey.Bytes)
+}
+
+func validateExplicitP256Domain(raw []byte) error {
+	var domain specifiedECDomain
+	rest, err := asn1.Unmarshal(raw, &domain)
+	if err != nil || len(rest) != 0 {
+		return fmt.Errorf("invalid SpecifiedECDomain: %w", err)
+	}
+	if domain.Version != 1 {
+		return fmt.Errorf("unsupported SpecifiedECDomain version %d", domain.Version)
+	}
+	if !domain.FieldID.FieldType.Equal(oidPrimeField) || domain.FieldID.Parameters == nil {
+		return errors.New("unsupported EC field type")
+	}
+
+	p256 := elliptic.P256().Params()
+	if domain.FieldID.Parameters.Cmp(p256.P) != 0 {
+		return errors.New("explicit curve prime P does not match NIST P-256")
+	}
+	p256A := new(big.Int).Sub(p256.P, big.NewInt(3))
+	if new(big.Int).SetBytes(domain.Curve.A).Cmp(p256A) != 0 {
+		return errors.New("explicit curve parameter A does not match NIST P-256")
+	}
+	if new(big.Int).SetBytes(domain.Curve.B).Cmp(p256.B) != 0 {
+		return errors.New("explicit curve parameter B does not match NIST P-256")
+	}
+	if domain.Order == nil || domain.Order.Cmp(p256.N) != 0 {
+		return errors.New("explicit curve order N does not match NIST P-256")
+	}
+	if domain.Cofactor != nil && domain.Cofactor.Cmp(big.NewInt(1)) != 0 {
+		return errors.New("explicit curve cofactor does not match NIST P-256")
+	}
+
+	gx, gy, err := unmarshalP256Coords(domain.Base)
+	if err != nil || gx.Cmp(p256.Gx) != 0 || gy.Cmp(p256.Gy) != 0 {
+		return errors.New("explicit curve base point G does not match NIST P-256")
+	}
+	return nil
+}
+
+func parseP256Point(pt []byte) (*ecdh.PublicKey, error) {
+	if len(pt) == 65 && pt[0] == 0x04 {
+		pub, err := ecdh.P256().NewPublicKey(pt)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+		}
+		return pub, nil
+	}
+	if len(pt) == 33 && (pt[0] == 0x02 || pt[0] == 0x03) {
+		x, y := elliptic.UnmarshalCompressed(elliptic.P256(), pt)
+		if x == nil || y == nil {
+			return nil, fmt.Errorf("%w: invalid compressed P-256 point", ErrInvalidPublicKey)
+		}
+		var uncompressed [65]byte
+		uncompressed[0] = 0x04
+		x.FillBytes(uncompressed[1:33])
+		y.FillBytes(uncompressed[33:65])
+		pub, err := ecdh.P256().NewPublicKey(uncompressed[:])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+		}
+		return pub, nil
+	}
+	return nil, fmt.Errorf("%w: unexpected EC point length %d", ErrInvalidPublicKey, len(pt))
+}
+
+func unmarshalP256Coords(pt []byte) (*big.Int, *big.Int, error) {
+	pub, err := parseP256Point(pt)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+		return nil, nil, err
 	}
-	ecdsaPub, ok := anyPub.(*ecdsa.PublicKey)
-	if !ok || ecdsaPub.Curve != elliptic.P256() {
-		return nil, ErrInvalidPublicKey
-	}
-	return ecdsaPub.ECDH()
+	raw := pub.Bytes()
+	return new(big.Int).SetBytes(raw[1:33]), new(big.Int).SetBytes(raw[33:65]), nil
 }
 
 // ComputeSharedSecret computes the ECDH shared secret with remotePub and encodes the X coordinate using

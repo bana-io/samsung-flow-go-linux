@@ -103,6 +103,9 @@ func New(opts Options) (*Service, error) {
 		sysClip = clipboard.CommandClipboard{}
 	}
 
+	authCli := auth.NewClient(loc)
+	authCli.Logger = log
+
 	svc := &Service{
 		paths:      opts.Paths,
 		local:      loc,
@@ -110,7 +113,7 @@ func New(opts Options) (*Service, error) {
 		cfgStore:   cfgStore,
 		repo:       repo,
 		flowKeys:   flowKeys,
-		authClient: auth.NewClient(loc),
+		authClient: authCli,
 		state:      ipc.StateDisconnected,
 	}
 
@@ -247,6 +250,7 @@ func (s *Service) ScanDevices(ctx context.Context, duration time.Duration) ([]di
 	if duration <= 0 {
 		duration = 4 * time.Second
 	}
+	s.log.Info("scanning for nearby devices", "duration", duration)
 	s.setStateIfIdle(ipc.StateScanning, "")
 	defer s.restoreIdleAfterScan()
 
@@ -292,12 +296,21 @@ func (s *Service) ScanDevices(ctx context.Context, duration time.Duration) ([]di
 			})
 		}
 	}
+	s.log.Info("device scan complete", "count", len(out))
 	return out, nil
 }
 
 // PairDevice pairs with a discovered phone/tablet, emitting EventPINRequired for UI confirmation,
 // then immediately establishes the encrypted Notification session!
 func (s *Service) PairDevice(ctx context.Context, target discovery.DiscoveredDevice) error {
+	s.log.Info("starting pairing",
+		"deviceName", target.DeviceName,
+		"deviceId", target.DeviceID,
+		"address", target.Address,
+		"authPort", target.AuthPort,
+		"notiPort", target.NotiPort,
+		"transport", target.Transport,
+	)
 	s.Disconnect()
 	s.mu.Lock()
 	s.state = ipc.StatePairing
@@ -313,6 +326,7 @@ func (s *Service) PairDevice(ctx context.Context, target discovery.DiscoveredDev
 		if peerName == "" {
 			peerName = target.DeviceName
 		}
+		s.log.Info("pairing PIN required", "peerName", peerName, "pin", pin)
 		s.mu.Lock()
 		s.pendingPIN = pin
 		s.pendingPeerName = peerName
@@ -322,6 +336,7 @@ func (s *Service) PairDevice(ctx context.Context, target discovery.DiscoveredDev
 
 		select {
 		case accept := <-pinCh:
+			s.log.Info("pairing PIN user decision", "peerName", peerName, "accepted", accept)
 			return accept, nil
 		case <-pCtx.Done():
 			return false, pCtx.Err()
@@ -387,6 +402,7 @@ func (s *Service) PairDevice(ctx context.Context, target discovery.DiscoveredDev
 		s.failState(err)
 		return err
 	}
+	s.log.Info("pairing and session established", "deviceId", paired.DeviceID, "deviceName", paired.DeviceName, "transport", target.Transport, "protocolVersion", authRes.ProtocolVersion)
 	return nil
 }
 
@@ -419,6 +435,7 @@ func (s *Service) ConnectPaired(ctx context.Context, deviceID string) error {
 		return fmt.Errorf("daemon: unknown paired device %q", deviceID)
 	}
 
+	s.log.Info("connecting to paired device", "deviceId", dev.DeviceID, "deviceName", dev.DisplayName(), "preferredTransport", cfg.ConnectionType)
 	s.Disconnect()
 	s.mu.Lock()
 	s.state = ipc.StateConnecting
@@ -506,6 +523,7 @@ func (s *Service) openNotificationSession(ctx context.Context, dev store.PairedD
 		keepAlive bool
 		bindIP    string
 	)
+	s.log.Info("opening notification session", "deviceId", dev.DeviceID, "transport", transport, "remoteHost", remoteHost, "notiPort", notiPort)
 	if transport == "bluetooth" {
 		conn, err = bluetooth.DialServiceUUID(ctx, remoteHost, bluetooth.UUIDNotification)
 		keepAlive = false
@@ -543,6 +561,7 @@ func (s *Service) openNotificationSession(ctx context.Context, dev store.PairedD
 			s.state = ipc.StateConnected
 			s.lastErr = ""
 			s.mu.Unlock()
+			s.log.Info("session connected", "deviceId", dev.DeviceID, "deviceName", dev.DisplayName(), "transport", transport)
 		},
 		OnMessage: func(msg session.FlowMessage) {
 			s.dispatchSessionMessage(context.Background(), msg)
@@ -571,6 +590,7 @@ func (s *Service) openNotificationSession(ctx context.Context, dev store.PairedD
 }
 
 func (s *Service) onSessionClosed(dev store.PairedDevice, transport string, reason session.CloseReason, closeErr error) {
+	s.log.Info("session closed", "deviceId", dev.DeviceID, "transport", transport, "reason", reason, "err", closeErr)
 	s.clipCtrl.Stop(false)
 	s.transferMgr.Close()
 
@@ -973,6 +993,7 @@ func (s *Service) restoreIdleAfterScan() {
 }
 
 func (s *Service) failState(err error) {
+	s.log.Error("connection state failed", "err", err)
 	s.mu.Lock()
 	s.activeSess = nil
 	s.state = ipc.StateDisconnected

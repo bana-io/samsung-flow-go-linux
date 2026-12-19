@@ -2,8 +2,12 @@ package crypto
 
 import (
 	"bytes"
+	"crypto/elliptic"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
+	"math/big"
 	"strconv"
 	"testing"
 )
@@ -224,5 +228,108 @@ func TestSessionCiphersResetAndStreaming(t *testing.T) {
 
 	if !bytes.Equal(plainBuf, fileData) {
 		t.Fatal("AES-CTR multi-chunk stream round-trip failed")
+	}
+}
+
+func TestParseP256SPKIExplicitParametersAndCompressed(t *testing.T) {
+	kp, err := GenerateP256KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256 := elliptic.P256().Params()
+	p256A := new(big.Int).Sub(p256.P, big.NewInt(3))
+
+	var baseUncompressed [65]byte
+	baseUncompressed[0] = 0x04
+	p256.Gx.FillBytes(baseUncompressed[1:33])
+	p256.Gy.FillBytes(baseUncompressed[33:65])
+
+	domain := specifiedECDomain{
+		Version: 1,
+		FieldID: ecFieldID{
+			FieldType:  oidPrimeField,
+			Parameters: p256.P,
+		},
+		Curve: ecCurve{
+			A: p256A.Bytes(),
+			B: p256.B.Bytes(),
+		},
+		Base:     baseUncompressed[:],
+		Order:    p256.N,
+		Cofactor: big.NewInt(1),
+	}
+	domainDER, err := asn1.Marshal(domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Explicit P-256 parameters + uncompressed point (Android / BouncyCastle style)
+	explicitUncomp, err := asn1.Marshal(spkiPublicKey{
+		Algorithm: pkix.AlgorithmIdentifier{
+			Algorithm:  oidPublicKeyECDSA,
+			Parameters: asn1.RawValue{FullBytes: domainDER},
+		},
+		SubjectPublicKey: asn1.BitString{
+			Bytes:     kp.Public.Bytes(),
+			BitLength: len(kp.Public.Bytes()) * 8,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseP256SPKIPublicKey(explicitUncomp)
+	if err != nil {
+		t.Fatalf("ParseP256SPKIPublicKey(explicit uncompressed) failed: %v", err)
+	}
+	if !bytes.Equal(parsed.Bytes(), kp.Public.Bytes()) {
+		t.Fatal("parsed explicit uncompressed key mismatch")
+	}
+
+	// 2. Explicit P-256 parameters + compressed point
+	raw := kp.Public.Bytes()
+	comp := elliptic.MarshalCompressed(elliptic.P256(), new(big.Int).SetBytes(raw[1:33]), new(big.Int).SetBytes(raw[33:65]))
+	explicitComp, err := asn1.Marshal(spkiPublicKey{
+		Algorithm: pkix.AlgorithmIdentifier{
+			Algorithm:  oidPublicKeyECDSA,
+			Parameters: asn1.RawValue{FullBytes: domainDER},
+		},
+		SubjectPublicKey: asn1.BitString{
+			Bytes:     comp,
+			BitLength: len(comp) * 8,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedComp, err := ParseP256SPKIPublicKey(explicitComp)
+	if err != nil {
+		t.Fatalf("ParseP256SPKIPublicKey(explicit compressed) failed: %v", err)
+	}
+	if !bytes.Equal(parsedComp.Bytes(), kp.Public.Bytes()) {
+		t.Fatal("parsed explicit compressed key mismatch")
+	}
+
+	// 3. Reject explicit parameters with wrong curve order
+	badDomain := domain
+	badDomain.Order = new(big.Int).Sub(p256.N, big.NewInt(1))
+	badDomainDER, err := asn1.Marshal(badDomain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badSPKI, err := asn1.Marshal(spkiPublicKey{
+		Algorithm: pkix.AlgorithmIdentifier{
+			Algorithm:  oidPublicKeyECDSA,
+			Parameters: asn1.RawValue{FullBytes: badDomainDER},
+		},
+		SubjectPublicKey: asn1.BitString{
+			Bytes:     kp.Public.Bytes(),
+			BitLength: len(kp.Public.Bytes()) * 8,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseP256SPKIPublicKey(badSPKI); err == nil {
+		t.Fatal("expected error for explicit curve with wrong order")
 	}
 }

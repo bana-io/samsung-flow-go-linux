@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -45,6 +47,14 @@ type Client struct {
 	Local       identity.LocalIdentity
 	DialTimeout time.Duration
 	StepTimeout time.Duration
+	Logger      *slog.Logger
+}
+
+func (c *Client) log() *slog.Logger {
+	if c.Logger != nil {
+		return c.Logger
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 // NewClient constructs an authentication client with sensible timeouts.
@@ -59,6 +69,7 @@ func NewClient(local identity.LocalIdentity) *Client {
 // Pair dials addr over TCP, executes ECDH pairing (v15 RegistrationV2Manager or <v15 RegistrationLegacyManager),
 // performs bidirectional PIN confirmation, and completes initial enrollment via AuthCDF (isEnrollRequest: true).
 func (c *Client) Pair(ctx context.Context, addr string, onPin PinConfirmFunc) (*AuthResult, error) {
+	c.log().Info("auth: dialing phone for pairing", "addr", addr)
 	dialer := net.Dialer{Timeout: c.dialTimeout()}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -96,6 +107,7 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 	}
 
 	_ = conn.SetDeadline(time.Now().Add(c.stepTimeout()))
+	c.log().Info("auth: sending RegisterCDF (0x0175)", "localDeviceId", c.Local.DeviceID, "localName", c.Local.DeviceName)
 	if err := WriteFrame(conn, SubTagRegistrationRequest, regEnv); err != nil {
 		return nil, fmt.Errorf("auth: send RegisterCDF: %w", err)
 	}
@@ -104,6 +116,13 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 	if err != nil {
 		return nil, fmt.Errorf("auth: read RegisterCDF response: %w", err)
 	}
+	c.log().Info("auth: received registration response",
+		"subTag", fmt.Sprintf("0x%02x", frame.SubTag),
+		"statusCode", respEnv.StatusCode,
+		"version", respEnv.Version,
+		"remoteDeviceId", respEnv.DeviceID,
+		"remoteDeviceName", respEnv.DeviceName,
+	)
 	if respEnv.StatusCode != StatusSuccess {
 		return nil, fmt.Errorf("auth: RegisterCDF rejected with status %d", respEnv.StatusCode)
 	}
@@ -129,6 +148,7 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 		}
 		remotePub, err := crypto.ParseP256SPKIPublicKey(remotePubDER)
 		if err != nil {
+			c.log().Error("auth: failed to parse v15 remote public key", "derLen", len(remotePubDER), "err", err)
 			return nil, err
 		}
 		remoteConfirmation, err := DecodeBase64Field(pubResp.Challenge)
@@ -152,6 +172,7 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 		if err != nil {
 			return nil, err
 		}
+		c.log().Info("auth: sending v15 RegisterNonce (0x0182)")
 		if err := WriteFrame(conn, SubTagRegistrationNonceRequest, nonceEnv); err != nil {
 			return nil, fmt.Errorf("auth: send RegisterNonce: %w", err)
 		}
@@ -160,6 +181,7 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 		if err != nil {
 			return nil, fmt.Errorf("auth: read RegisterNonceResponse: %w", err)
 		}
+		c.log().Info("auth: received v15 RegisterNonceResponse", "subTag", fmt.Sprintf("0x%02x", nonceFrame.SubTag), "statusCode", nonceRespEnv.StatusCode)
 		if nonceFrame.SubTag != SubTagRegistrationNonceResponse {
 			return nil, fmt.Errorf("auth: expected SubTag 0x%02x, got 0x%02x", SubTagRegistrationNonceResponse, nonceFrame.SubTag)
 		}
@@ -171,14 +193,19 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 			return nil, err
 		}
 		remoteNonce, err := DecodeBase64Field(nonceResp.Challenge)
-		if err != nil || len(remoteNonce) != crypto.NonceSize {
-			return nil, fmt.Errorf("auth: invalid v15 remoteNonce")
+		if err != nil {
+			return nil, fmt.Errorf("auth: decode v15 remoteNonce: %w", err)
 		}
+		if len(remoteNonce) == 0 {
+			return nil, fmt.Errorf("auth: empty v15 remoteNonce (raw body len=%d)", len(nonceRespEnv.BodyRaw))
+		}
+		c.log().Info("auth: decoded v15 remoteNonce", "len", len(remoteNonce))
 		if !crypto.VerifyV15Confirmation(remoteNonce, remotePubDER, kp.PublicKeyDER, remoteConfirmation) {
 			return nil, ErrChallengeMismatch
 		}
 
 		pin = crypto.ComputeV15PIN(challenge2, kp.PublicKeyDER, remotePubDER, remoteNonce)
+		c.log().Info("auth: v15 commitment verified; awaiting PIN confirmation", "pin", pin, "remoteDeviceName", respEnv.DeviceName)
 		if err := c.exchangePinConfirmation(ctx, conn, pin, respEnv.DeviceName, onPin); err != nil {
 			return nil, err
 		}
@@ -205,6 +232,7 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 		}
 		remotePub, err := crypto.ParseP256SPKIPublicKey(remotePubDER)
 		if err != nil {
+			c.log().Error("auth: failed to parse legacy remote public key", "derLen", len(remotePubDER), "err", err)
 			return nil, err
 		}
 		remoteMAC, err := DecodeBase64Field(legResp.Challenge)
@@ -219,6 +247,7 @@ func (c *Client) PairConn(ctx context.Context, conn net.Conn, onPin PinConfirmFu
 			return nil, ErrChallengeMismatch
 		}
 		pin = crypto.CalculatePIN(secret)
+		c.log().Info("auth: legacy challenge verified; awaiting PIN confirmation", "pin", pin, "remoteDeviceName", respEnv.DeviceName)
 		if err := c.exchangePinConfirmation(ctx, conn, pin, respEnv.DeviceName, onPin); err != nil {
 			return nil, err
 		}
@@ -302,6 +331,7 @@ func (c *Client) authenticateConn(_ context.Context, conn net.Conn, authKey [32]
 	if err != nil {
 		return nil, err
 	}
+	c.log().Info("auth: sending AuthCDF (0x0178)", "isEnroll", isEnroll, "isChangeMethod", isChangeMethod)
 	if err := WriteFrame(conn, SubTagAuthenticationRequest, reqEnv); err != nil {
 		return nil, fmt.Errorf("auth: send AuthCDF: %w", err)
 	}
@@ -310,6 +340,7 @@ func (c *Client) authenticateConn(_ context.Context, conn net.Conn, authKey [32]
 	if err != nil {
 		return nil, fmt.Errorf("auth: read AuthCDFResponse: %w", err)
 	}
+	c.log().Info("auth: received AuthCDFResponse", "subTag", fmt.Sprintf("0x%02x", frame.SubTag), "statusCode", respEnv.StatusCode, "version", respEnv.Version)
 	if frame.SubTag != SubTagAuthenticationResponse {
 		return nil, fmt.Errorf("auth: expected AuthCDFResponse (0x79), got 0x%02x", frame.SubTag)
 	}

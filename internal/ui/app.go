@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ const AppID = "io.bana.SamsungFlow"
 // ClientApp hosts the GTK 4 + Libadwaita user interface backed by samsung-flowd over Unix IPC.
 type ClientApp struct {
 	socketPath string
+	log        *slog.Logger
 	app        *gtk4.App
 	win        *gtk4.Window
 	toast      *gtk4.ToastOverlay
@@ -75,16 +77,20 @@ type ClientApp struct {
 	themeDropDown *gtk4.DropDown
 	identityRow   *gtk4.ActionRow
 
-	mu         sync.Mutex
-	state      ipc.DaemonState
-	discovered []discovery.DiscoveredDevice
-	progress   map[string]transfer.ProgressEvent
+	mu           sync.Mutex
+	state        ipc.DaemonState
+	lastShownErr string
+	discovered   []discovery.DiscoveredDevice
+	progress     map[string]transfer.ProgressEvent
 }
 
 // Run launches the GTK 4 + Libadwaita Samsung Flow desktop window connected to socketPath.
 func Run(socketPath string) int {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger.Info("starting samsung-flow UI", "socket", socketPath)
 	ui := &ClientApp{
 		socketPath: socketPath,
+		log:        logger,
 		notiFilter: "all",
 		progress:   make(map[string]transfer.ProgressEvent),
 	}
@@ -572,7 +578,8 @@ func applyDisplayMode(dm store.DisplayMode) {
 
 func (u *ClientApp) startEventStream() {
 	for {
-		_ = ipc.Subscribe(context.Background(), u.socketPath, func(ev ipc.Event) {
+		u.log.Info("subscribing to samsung-flowd event stream", "socket", u.socketPath)
+		err := ipc.Subscribe(context.Background(), u.socketPath, func(ev ipc.Event) {
 			switch ev.Event {
 			case ipc.EventStateChanged:
 				var st ipc.DaemonState
@@ -582,6 +589,7 @@ func (u *ClientApp) startEventStream() {
 			case ipc.EventPINRequired:
 				var p ipc.PINPromptPayload
 				if json.Unmarshal(ev.Payload, &p) == nil {
+					u.log.Info("PIN confirmation requested", "deviceName", p.DeviceName, "pin", p.PIN)
 					gtk4.IdleAdd(func() {
 						u.passkeyTitle.SetText(fmt.Sprintf("Confirm passkey on %s", p.DeviceName))
 						u.passkeyCode.SetText(p.PIN)
@@ -646,6 +654,9 @@ func (u *ClientApp) startEventStream() {
 				}
 			}
 		})
+		if err != nil {
+			u.log.Warn("event stream disconnected, retrying", "err", err)
+		}
 		time.Sleep(1 * time.Second)
 	}
 }
@@ -672,8 +683,29 @@ func (u *ClientApp) refreshAllAsync() {
 
 func (u *ClientApp) applyState(st ipc.DaemonState) {
 	u.mu.Lock()
+	prevState := u.state.State
+	prevErr := u.lastShownErr
 	u.state = st
+	if st.LastError == "" {
+		u.lastShownErr = ""
+	}
 	u.mu.Unlock()
+
+	if prevState != st.State || (st.LastError != "" && st.LastError != prevErr) {
+		devName := ""
+		if st.ActiveDevice != nil {
+			devName = st.ActiveDevice.DisplayName()
+		}
+		if st.LastError != "" && st.LastError != prevErr {
+			u.log.Error("daemon state updated with error", "state", st.State, "device", devName, "transport", st.Transport, "err", st.LastError)
+			u.mu.Lock()
+			u.lastShownErr = st.LastError
+			u.mu.Unlock()
+			u.toast.ShowToast(st.LastError)
+		} else {
+			u.log.Info("connection state changed", "from", prevState, "to", st.State, "device", devName, "transport", st.Transport)
+		}
+	}
 
 	hasPaired := len(st.Settings.PairedDevices) > 0
 	u.welcomeBox.SetVisible(!hasPaired && st.State != ipc.StateConnected)
@@ -829,13 +861,19 @@ func (u *ClientApp) triggerDeviceScan() {
 		defer cli.Close()
 
 		var res ipc.ScanResult
+		u.log.Info("starting device scan")
 		err = cli.Call(context.Background(), ipc.MethodScan, ipc.ScanParams{DurationMs: 3500}, &res)
 		gtk4.IdleAdd(func() {
 			u.scanBtn.SetSensitive(true)
 			u.scanBtn.SetLabel("Scan for Devices")
 			if err != nil {
+				u.log.Error("device scan failed", "err", err)
 				u.toast.ShowToast("Scan failed: " + err.Error())
 				return
+			}
+			u.log.Info("device scan finished", "count", len(res.Devices))
+			for _, d := range res.Devices {
+				u.log.Info("discovered device", "name", d.DeviceName, "deviceId", d.DeviceID, "address", d.Address, "authPort", d.AuthPort, "notiPort", d.NotiPort, "transport", d.Transport)
 			}
 			u.renderDiscoveredDevices(res.Devices)
 		})
@@ -870,6 +908,7 @@ func (u *ClientApp) renderDiscoveredDevices(devs []discovery.DiscoveredDevice) {
 		pairBtn := gtk4.NewButton("Pair")
 		pairBtn.AddCSSClass("suggested-action")
 		pairBtn.OnClicked(func() {
+			u.log.Info("pair clicked", "deviceName", dev.DeviceName, "deviceId", dev.DeviceID, "address", dev.Address, "authPort", dev.AuthPort, "transport", dev.Transport)
 			u.asyncCall(ipc.MethodPair, ipc.PairParams{Device: dev}, "Starting pairing with "+dev.DeviceName+"...")
 		})
 		row.Append(pairBtn.Widget)
@@ -1207,6 +1246,7 @@ func (u *ClientApp) asyncCall(method string, params any, successToast string) {
 		err = cli.Call(context.Background(), method, params, nil)
 		gtk4.IdleAdd(func() {
 			if err != nil {
+				u.log.Error("IPC call failed", "method", method, "err", err)
 				u.toast.ShowToast(err.Error())
 				return
 			}

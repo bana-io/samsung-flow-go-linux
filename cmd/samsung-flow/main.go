@@ -162,6 +162,7 @@ func ensureDaemonRunning(socketPath, stateDir string) error {
 	cmdArgs = append(cmdArgs, "--socket", socketPath)
 
 	cmd := exec.Command(daemonBin, cmdArgs...)
+	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err

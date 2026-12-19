@@ -1,6 +1,16 @@
 # `samsung-flow-go-linux`
 
-Samsung Flow ported to Linux in Go using **GTK 4 + Libadwaita** (`samsung-flow`) and a standalone headless background daemon (`samsung-flowd`).
+Samsung Flow ported to Linux written in Go using **GTK 4 + Libadwaita** (`samsung-flow`) and a standalone headless background daemon (`samsung-flowd`).
+
+## Screenshots
+
+![00-devices-tab-not-connected.png](./docs/screenshots/00-devices-tab-not-connected.png)
+![01-devices-tab-connecting.png](./docs/screenshots/01-devices-tab-connecting.png)
+![03-devices-tab-connected.png](./docs/screenshots/03-devices-tab-connected.png)
+![04-devices-tab-disconnected-but-registered.png](./docs/screenshots/04-devices-tab-disconnected-but-registered.png)
+![05-notifications-tab.png](./docs/screenshots/05-notifications-tab.png)
+![06-flow-tab.png](./docs/screenshots/06-flow-tab.png)
+![07-settings-tab.png](./docs/screenshots/07-settings-tab.png)
 
 ## Features
 
@@ -33,7 +43,10 @@ make all          # Runs gofmt check, go vet, race-enabled tests, and builds bin
 ./bin/samsung-flow
 ```
 
-Note: Launching `./bin/samsung-flow` automatically starts `samsung-flowd` in the background if it is not already listening on `$XDG_RUNTIME_DIR/samsung-flow/daemon.sock`.
+**NOTE:**
+
+1. Launching `./bin/samsung-flow` automatically starts `samsung-flowd` in the background if it is not already listening on `$XDG_RUNTIME_DIR/samsung-flow/daemon.sock`.
+2. When developing you should use a flow like `make all; pkill samsung-flowd; ./bin/samsung-flow`.
 
 ### CLI Usage
 
@@ -58,9 +71,18 @@ systemctl --user enable --now samsung-flowd.service
 
 ## Porting Documentation
 
-Detailed architecture and wire-protocol notes for each porting iteration are recorded in [`./docs/port/`](./docs/port/):
-- [`01.md`](./docs/port/01.md) — Cryptographic primitives, UDP/mDNS discovery, and `v15`/legacy ECDH authentication
-- [`02.md`](./docs/port/02.md) — SQLite store, encrypted `FlowMessage` session channel, reconnector, and Bluetooth RFCOMM
-- [`03.md`](./docs/port/03.md) — Flow History file/folder/text/URL sharing, notifications/calls/alarms/replies, and clipboard sync
-- [`04.md`](./docs/port/04.md) — `samsung-flowd` background daemon, Unix IPC, and systemd user unit
-- [`05.md`](./docs/port/05.md) — GTK 4 + Libadwaita desktop UI, CGo wrapper, CLI share target, and desktop integration
+Detailed architecture and wire-protocol notes for each porting iteration are recorded in [`./docs/porting/`](./docs/porting/):
+
+- [`01.md`](./docs/porting/01.md) — Cryptographic primitives, UDP/mDNS discovery, and `v15`/legacy ECDH authentication
+- [`02.md`](./docs/porting/02.md) — SQLite store, encrypted `FlowMessage` session channel, reconnector, and Bluetooth RFCOMM
+- [`03.md`](./docs/porting/03.md) — Flow History file/folder/text/URL sharing, notifications/calls/alarms/replies, and clipboard sync
+- [`04.md`](./docs/porting/04.md) — `samsung-flowd` background daemon, Unix IPC, and systemd user unit
+- [`05.md`](./docs/porting/05.md) — GTK 4 + Libadwaita desktop UI, CGo wrapper, CLI share target, and desktop integration
+
+## License
+
+[`./LICENSE`](./LICENSE)
+
+## AI
+
+I got a lot of help from Google's Gemini Carbon and Neon models. They managed to get this working in less than 3 hours.

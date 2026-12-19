@@ -1,5 +1,3 @@
 *.appxbundle
 *.msixbundle
-packet-captures/*.pcap*
-!packet-captures/00.pcapng
 

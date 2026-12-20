@@ -1,6 +1,6 @@
 //go:build linux
 
-package gtk4
+package qt6
 
 // #include <stdint.h>
 import "C"
@@ -62,8 +62,8 @@ func registerClipTextCB(fn func(string)) uintptr {
 	return id
 }
 
-//export goGTKSignalDispatch
-func goGTKSignalDispatch(id C.uintptr_t) {
+//export goQtSignalDispatch
+func goQtSignalDispatch(id C.uintptr_t) {
 	cbMu.RLock()
 	fn := signalCBs[uintptr(id)]
 	cbMu.RUnlock()
@@ -72,16 +72,16 @@ func goGTKSignalDispatch(id C.uintptr_t) {
 	}
 }
 
-//export goGTKSignalRelease
-func goGTKSignalRelease(id C.uintptr_t) {
+//export goQtSignalRelease
+func goQtSignalRelease(id C.uintptr_t) {
 	cbMu.Lock()
 	delete(signalCBs, uintptr(id))
 	delete(dropCBs, uintptr(id))
 	cbMu.Unlock()
 }
 
-//export goGTKIdleDispatch
-func goGTKIdleDispatch(id C.uintptr_t) {
+//export goQtIdleDispatch
+func goQtIdleDispatch(id C.uintptr_t) {
 	cbMu.Lock()
 	fn := idleCBs[uintptr(id)]
 	delete(idleCBs, uintptr(id))
@@ -91,8 +91,8 @@ func goGTKIdleDispatch(id C.uintptr_t) {
 	}
 }
 
-//export goGTKFilesPicked
-func goGTKFilesPicked(id C.uintptr_t, cJoined *C.char) {
+//export goQtFilesPicked
+func goQtFilesPicked(id C.uintptr_t, cJoined *C.char) {
 	cbMu.Lock()
 	fn := filePickCBs[uintptr(id)]
 	delete(filePickCBs, uintptr(id))
@@ -112,8 +112,8 @@ func goGTKFilesPicked(id C.uintptr_t, cJoined *C.char) {
 	}
 }
 
-//export goGTKDropFiles
-func goGTKDropFiles(id C.uintptr_t, cJoined *C.char) {
+//export goQtDropFiles
+func goQtDropFiles(id C.uintptr_t, cJoined *C.char) {
 	cbMu.RLock()
 	fn := dropCBs[uintptr(id)]
 	cbMu.RUnlock()
@@ -132,12 +132,11 @@ func goGTKDropFiles(id C.uintptr_t, cJoined *C.char) {
 	}
 }
 
-//export goGTKClipTextRead
-func goGTKClipTextRead(id C.uintptr_t, cText *C.char) {
-	cbMu.Lock()
+//export goQtClipTextChanged
+func goQtClipTextChanged(id C.uintptr_t, cText *C.char) {
+	cbMu.RLock()
 	fn := clipTextCBs[uintptr(id)]
-	delete(clipTextCBs, uintptr(id))
-	cbMu.Unlock()
+	cbMu.RUnlock()
 	if fn != nil && cText != nil {
 		fn(C.GoString(cText))
 	}

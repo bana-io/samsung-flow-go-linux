@@ -696,7 +696,7 @@ func (s *Service) handleRPC(ctx context.Context, method string, rawParams json.R
 			return nil, err
 		}
 		// Run PairDevice asynchronously if caller wants event-driven PIN prompt, OR wait if PIN is handled via another client!
-		// Running asynchronously lets the GTK4 UI trigger "pair", immediately return to its event loop, receive "pin_required", and call "confirm_pin"!
+		// Running asynchronously lets the Qt 6 UI trigger "pair", immediately return to its event loop, receive "pin_required", and call "confirm_pin"!
 		go func() {
 			pCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()

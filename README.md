@@ -1,6 +1,6 @@
 # `samsung-flow-go-linux`
 
-Samsung Flow ported to Linux written in Go using **GTK 4 + Libadwaita** (`samsung-flow`) and a standalone headless background daemon (`samsung-flowd`).
+Samsung Flow ported to Linux written in Go using **Qt 6 Widgets** (`samsung-flow`) and a standalone headless background daemon (`samsung-flowd`).
 
 ## Screenshots
 
@@ -21,19 +21,19 @@ Samsung Flow ported to Linux written in Go using **GTK 4 + Libadwaita** (`samsun
   - NIST P-256 ECDH SPKI exchange with `v15` `SecureSecretUsage` nonce commitment, 6-digit passkey verification, and `AuthCDF` 48-byte `sessionKey` wrapping/unwrapping.
   - Encrypted post-auth `FlowMessage` session (`AES-128-CBC/PKCS7`, 15s `0xFFFE` keepalives, 45s watchdog, and 65s auto-reconnection).
 - **Flow History / Shared Stream**:
-  - Bidirectional Text, URL (with OpenGraph title/description previews), single-file, multi-file, and folder transfers (`AES-128-CTR` dynamic-IV dual-socket streaming with `.part` resume offsets), plus drag-and-drop onto the GTK 4 window and `samsung-flow share` CLI.
+  - Bidirectional Text, URL (with OpenGraph title/description previews), single-file, multi-file, and folder transfers (`AES-128-CTR` dynamic-IV dual-socket streaming with `.part` resume offsets), plus drag-and-drop onto the Qt 6 window and `samsung-flow share` CLI.
 - **Notifications, Calls, Alarms & Inline Replies**:
   - Real-time phone notification mirroring, icon hash caching & badge compositing, Linux `org.freedesktop.Notifications` desktop banners, split-view conversation threads with inline replies, per-app mute, incoming call alerts, and alarm dismiss/snooze.
 - **Bidirectional Clipboard Sync**:
-  - Syncs text, PNG images, and HTML fragments over a dedicated `CLIPBOARD` `AES-128-CTR` socket with loop suppression (`GdkClipboard` + Wayland `wl-copy` / X11 `xclip`).
+  - Syncs text, PNG images, and HTML fragments over a dedicated `CLIPBOARD` `AES-128-CTR` socket with loop suppression (`QClipboard` + Wayland `wl-copy` / X11 `xclip`).
 
 ## System Dependencies (Linux)
 
-Build and runtime require standard C development headers for `gtk4`, `libadwaita-1`, `sqlite3`, and `gio-2.0`:
+Build and runtime require standard C/C++ development headers for `Qt6Widgets`, `sqlite3`, and `gio-2.0`:
 
-- **Fedora / RHEL**: `sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel sqlite-devel`
-- **Ubuntu / Debian**: `sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libsqlite3-dev`
-- **Arch Linux**: `sudo pacman -S base-devel pkgconf gtk4 libadwaita sqlite`
+- **Fedora / RHEL**: `sudo dnf install gcc gcc-c++ pkgconf-pkg-config qt6-qtbase-devel sqlite-devel glib2-devel`
+- **Ubuntu / Debian**: `sudo apt install build-essential pkg-config qt6-base-dev libsqlite3-dev libglib2.0-dev`
+- **Arch Linux**: `sudo pacman -S base-devel pkgconf qt6-base sqlite glib2`
 
 ## Build, Test & Run
 

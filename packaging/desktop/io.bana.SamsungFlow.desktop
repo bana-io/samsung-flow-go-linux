@@ -5,6 +5,6 @@ Comment=Connect your Samsung Galaxy phone or tablet with your Linux PC
 Exec=samsung-flow
 Icon=phone
 Terminal=false
-Categories=Utility;Network;FileTransfer;GTK;
+Categories=Utility;Network;FileTransfer;Qt;
 Keywords=Samsung;Galaxy;Flow;Phone;Sync;Share;Notifications;Clipboard;
 StartupNotify=true

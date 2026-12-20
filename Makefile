@@ -1,4 +1,5 @@
-CC ?= /usr/bin/gcc
+CC ?= gcc
+CXX ?= g++
 GO ?= go
 BINDIR ?= bin
 
@@ -8,15 +9,15 @@ all: lint test build
 
 build:
 	@mkdir -p $(BINDIR)
-	CC="$(CC)" $(GO) build ./...
-	@if [ -d ./cmd/samsung-flowd ]; then CC="$(CC)" $(GO) build -o $(BINDIR)/samsung-flowd ./cmd/samsung-flowd; fi
-	@if [ -d ./cmd/samsung-flow ]; then CC="$(CC)" $(GO) build -o $(BINDIR)/samsung-flow ./cmd/samsung-flow; fi
+	CC="$(CC)" CXX="$(CXX)" $(GO) build ./...
+	@if [ -d ./cmd/samsung-flowd ]; then CC="$(CC)" CXX="$(CXX)" $(GO) build -o $(BINDIR)/samsung-flowd ./cmd/samsung-flowd; fi
+	@if [ -d ./cmd/samsung-flow ]; then CC="$(CC)" CXX="$(CXX)" $(GO) build -o $(BINDIR)/samsung-flow ./cmd/samsung-flow; fi
 
 test:
-	CC="$(CC)" $(GO) test -race -count=1 ./...
+	CC="$(CC)" CXX="$(CXX)" $(GO) test -race -count=1 ./...
 
 lint: fmt-check
-	CC="$(CC)" $(GO) vet ./...
+	CC="$(CC)" CXX="$(CXX)" $(GO) vet ./...
 
 fmt-check:
 	@unformatted=$$(gofmt -l .); \

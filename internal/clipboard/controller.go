@@ -33,7 +33,7 @@ type Event struct {
 }
 
 // SystemClipboard abstracts OS/GUI clipboard access so both headless CLI tools (wl-copy/xclip)
-// and the connected GTK 4 UI (GdkClipboard) can apply remote clipboard updates cleanly.
+// and the connected Qt 6 UI (QClipboard) can apply remote clipboard updates cleanly.
 type SystemClipboard interface {
 	SetText(text string) error
 	SetImagePNG(pngBytes []byte) error
